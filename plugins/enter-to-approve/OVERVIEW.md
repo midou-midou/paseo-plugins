@@ -2,7 +2,7 @@ Enter to Approve lets you approve pending Paseo permission prompts by pressing E
 
 ## How it works
 
-When a visible permission request card is on screen, pressing plain Enter clicks its primary allow button. Pressing Enter while typing in the chat composer, composing with an IME, using a terminal, editing another field, or interacting with the Command Center, a modal, or a popover behaves normally. When the chat composer is empty and has no pending attachments, pressing Enter approves the visible permission request.
+When a visible permission request card is on screen, pressing plain Enter clicks its primary allow button, and a subtle "按下Enter继续" hint is shown next to that button. Pressing Enter while typing in the chat composer, composing with an IME, using a terminal, editing another field, or interacting with the Command Center, a modal, or a popover behaves normally. When the chat composer is empty and has no pending attachments, pressing Enter approves the visible permission request.
 
 ## Setup
 

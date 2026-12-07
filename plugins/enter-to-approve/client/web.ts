@@ -14,23 +14,36 @@ interface ComputedStyleLike {
   display: string;
   visibility: string;
   opacity: string;
+  color: string;
+}
+
+interface DomStyleLike {
+  cssText: string;
+  color: string;
 }
 
 interface DomElementLike {
   readonly tagName: string;
   readonly isConnected: boolean;
   readonly parentElement: DomElementLike | null;
+  readonly previousElementSibling: DomElementLike | null;
+  readonly nextElementSibling: DomElementLike | null;
   readonly isContentEditable?: boolean;
   readonly disabled?: boolean;
   readonly value?: string;
-  readonly textContent: string | null;
+  textContent: string | null;
+  readonly style: DomStyleLike;
   getAttribute(name: string): string | null;
+  setAttribute(name: string, value: string): void;
   hasAttribute(name: string): boolean;
   closest(selector: string): DomElementLike | null;
   contains(other: DomElementLike | null): boolean;
   querySelector(selector: string): DomElementLike | null;
   querySelectorAll(selector: string): ArrayLike<DomElementLike>;
   getBoundingClientRect(): DomRectLike;
+  insertAdjacentElement(position: "beforebegin" | "afterbegin" | "beforeend" | "afterend", element: DomElementLike): DomElementLike | null;
+  appendChild(child: DomElementLike): DomElementLike;
+  remove(): void;
   click(): void;
 }
 
@@ -59,16 +72,50 @@ interface DomDocumentLike {
   readonly activeElement: DomElementLike | null;
   readonly body: DomElementLike | null;
   readonly documentElement: DomElementLike | null;
+  createElement(tagName: string): DomElementLike;
+  createTextNode(data: string): unknown;
   querySelector(selector: string): DomElementLike | null;
   querySelectorAll(selector: string): ArrayLike<DomElementLike>;
 }
 
+interface DomMutationRecordLike {
+  readonly target: unknown;
+  readonly addedNodes: ArrayLike<unknown>;
+  readonly removedNodes: ArrayLike<unknown>;
+}
+
+interface DomMutationObserverLike {
+  observe(
+    target: DomElementLike,
+    options: {
+      childList?: boolean;
+      subtree?: boolean;
+      attributes?: boolean;
+      attributeFilter?: string[];
+    },
+  ): void;
+  disconnect(): void;
+}
+
+type DomMutationObserverConstructor = new (
+  callback: (records: DomMutationRecordLike[]) => void,
+) => DomMutationObserverLike;
+
 interface DomWindowLike {
   readonly innerWidth: number;
   readonly innerHeight: number;
+  readonly MutationObserver?: DomMutationObserverConstructor;
   getComputedStyle(element: DomElementLike): ComputedStyleLike;
-  addEventListener(type: string, listener: (event: unknown) => void, options?: boolean | { capture?: boolean; passive?: boolean }): void;
-  removeEventListener(type: string, listener: (event: unknown) => void, options?: boolean | { capture?: boolean }): void;
+  addEventListener(
+    type: string,
+    listener: (event: unknown) => void,
+    options?: boolean | { capture?: boolean; passive?: boolean },
+  ): void;
+  removeEventListener(
+    type: string,
+    listener: (event: unknown) => void,
+    options?: boolean | { capture?: boolean },
+  ): void;
 }
 
 declare const window: DomWindowLike | undefined;
@@ -76,6 +123,8 @@ declare const document: DomDocumentLike | undefined;
 
 const APPROVE_COOLDOWN_MS = 350;
 const IME_END_GRACE_MS = 60;
+const HINT_SYNC_DELAY_MS = 32;
+const HINT_ATTR = "data-paseo-enter-to-approve-hint";
 
 const INTERACTIVE_ROLES = new Set([
   "button",
@@ -122,15 +171,16 @@ function isDisabledControl(element: DomElementLike): boolean {
   return false;
 }
 
-function isElementVisible(element: DomElementLike): boolean {
+function isElementVisible(element: DomElementLike, requireInViewport = true): boolean {
   if (!window || !document || !element.isConnected) return false;
   const rect = element.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return false;
   if (
-    rect.bottom <= 0 ||
-    rect.right <= 0 ||
-    rect.top >= window.innerHeight ||
-    rect.left >= window.innerWidth
+    requireInViewport &&
+    (rect.bottom <= 0 ||
+      rect.right <= 0 ||
+      rect.top >= window.innerHeight ||
+      rect.left >= window.innerWidth)
   ) {
     return false;
   }
@@ -337,9 +387,16 @@ function scoreCustomPermissionAction(button: DomElementLike): number {
   return 0;
 }
 
-function resolveApproveButtonForCard(cardContainer: DomElementLike): DomElementLike | null {
+function resolveApproveButtonForCard(
+  cardContainer: DomElementLike,
+  requireInViewport = true,
+): DomElementLike | null {
   const directAccept = cardContainer.querySelector("[data-testid='permission-request-accept']");
-  if (directAccept && !isDisabledControl(directAccept) && isElementVisible(directAccept)) {
+  if (
+    directAccept &&
+    !isDisabledControl(directAccept) &&
+    isElementVisible(directAccept, requireInViewport)
+  ) {
     return directAccept;
   }
 
@@ -350,7 +407,9 @@ function resolveApproveButtonForCard(cardContainer: DomElementLike): DomElementL
 
   for (let i = 0; i < actionNodes.length; i += 1) {
     const button = actionNodes[i];
-    if (!button || isDisabledControl(button) || !isElementVisible(button)) continue;
+    if (!button || isDisabledControl(button) || !isElementVisible(button, requireInViewport)) {
+      continue;
+    }
     enabledActions.push(button);
     const score = scoreCustomPermissionAction(button);
     if (score > bestScore) {
@@ -366,7 +425,7 @@ function resolveApproveButtonForCard(cardContainer: DomElementLike): DomElementL
   // Fallback for a binary permission card with a visible Deny button and exactly one other action.
   if (enabledActions.length === 1) {
     const denyButton = cardContainer.querySelector("[data-testid='permission-request-deny']");
-    if (denyButton && isElementVisible(denyButton)) {
+    if (denyButton && isElementVisible(denyButton, requireInViewport)) {
       return enabledActions[0] ?? null;
     }
   }
@@ -374,17 +433,17 @@ function resolveApproveButtonForCard(cardContainer: DomElementLike): DomElementL
   return null;
 }
 
-function findVisibleApproveButtons(): DomElementLike[] {
+function findVisibleApproveButtons(requireInViewport = true): DomElementLike[] {
   if (!document) return [];
   const results: DomElementLike[] = [];
 
   const questions = document.querySelectorAll("[data-testid='permission-request-question']");
   for (let i = 0; i < questions.length; i += 1) {
     const question = questions[i];
-    if (!question || !isElementVisible(question)) continue;
+    if (!question || !isElementVisible(question, requireInViewport)) continue;
     const cardContainer = question.parentElement;
     if (!cardContainer) continue;
-    const button = resolveApproveButtonForCard(cardContainer);
+    const button = resolveApproveButtonForCard(cardContainer, requireInViewport);
     if (button && !results.includes(button)) {
       results.push(button);
     }
@@ -394,7 +453,9 @@ function findVisibleApproveButtons(): DomElementLike[] {
   const directAccepts = document.querySelectorAll("[data-testid='permission-request-accept']");
   for (let i = 0; i < directAccepts.length; i += 1) {
     const button = directAccepts[i];
-    if (!button || isDisabledControl(button) || !isElementVisible(button)) continue;
+    if (!button || isDisabledControl(button) || !isElementVisible(button, requireInViewport)) {
+      continue;
+    }
     if (!results.includes(button)) {
       results.push(button);
     }
@@ -440,6 +501,114 @@ function chooseTargetApproveButton(
   return null;
 }
 
+function resolveHintColor(approveButton: DomElementLike): string {
+  if (!window) return "inherit";
+  const card = approveButton.parentElement?.parentElement;
+  const question = card?.querySelector("[data-testid='permission-request-question']");
+  if (question) {
+    const color = window.getComputedStyle(question).color;
+    if (color) return color;
+  }
+  const parent = approveButton.parentElement;
+  if (parent) {
+    const color = window.getComputedStyle(parent).color;
+    if (color) return color;
+  }
+  return "inherit";
+}
+
+function createEnterHintElement(approveButton: DomElementLike): DomElementLike | null {
+  if (!document) return null;
+  const hint = document.createElement("span");
+  hint.setAttribute(HINT_ATTR, "true");
+  hint.setAttribute("aria-hidden", "true");
+  hint.style.cssText =
+    "display:inline-flex;align-items:center;align-self:center;margin-left:8px;font-size:12px;line-height:1;opacity:0.72;white-space:nowrap;pointer-events:none;user-select:none;";
+  hint.style.color = resolveHintColor(approveButton);
+
+  const prefix = document.createElement("span");
+  prefix.textContent = "按下";
+
+  const keyCap = document.createElement("kbd");
+  keyCap.textContent = "Enter";
+  keyCap.style.cssText =
+    "display:inline-flex;align-items:center;justify-content:center;margin:0 3px;padding:1px 5px;border-radius:4px;border:1px solid currentColor;font-family:inherit;font-size:11px;line-height:1.2;";
+
+  const suffix = document.createElement("span");
+  suffix.textContent = "继续";
+
+  hint.appendChild(prefix);
+  hint.appendChild(keyCap);
+  hint.appendChild(suffix);
+  return hint;
+}
+
+function isHintNode(node: unknown): boolean {
+  return isDomElement(node) && node.getAttribute(HINT_ATTR) === "true";
+}
+
+function isHintOnlyMutation(records: DomMutationRecordLike[]): boolean {
+  for (const record of records) {
+    if (isHintNode(record.target)) continue;
+    let sawNonHint = false;
+    for (let i = 0; i < record.addedNodes.length; i += 1) {
+      if (!isHintNode(record.addedNodes[i])) {
+        sawNonHint = true;
+        break;
+      }
+    }
+    if (sawNonHint) return false;
+    for (let i = 0; i < record.removedNodes.length; i += 1) {
+      if (!isHintNode(record.removedNodes[i])) {
+        sawNonHint = true;
+        break;
+      }
+    }
+    if (sawNonHint) return false;
+    if (record.addedNodes.length === 0 && record.removedNodes.length === 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function syncEnterHints(): void {
+  if (!document) return;
+  const activeButtons = new Set(findVisibleApproveButtons(false));
+
+  // Remove hints that no longer sit immediately after an active visible approve button.
+  const existingHints = document.querySelectorAll(`[${HINT_ATTR}='true']`);
+  for (let i = 0; i < existingHints.length; i += 1) {
+    const hint = existingHints[i];
+    if (!hint) continue;
+    const prev = hint.previousElementSibling;
+    if (!prev || !activeButtons.has(prev)) {
+      hint.remove();
+    }
+  }
+
+  // Insert hint right after each active visible approve button if missing.
+  for (const button of activeButtons) {
+    const next = button.nextElementSibling;
+    if (next && next.getAttribute(HINT_ATTR) === "true") {
+      next.style.color = resolveHintColor(button);
+      continue;
+    }
+    const hint = createEnterHintElement(button);
+    if (hint) {
+      button.insertAdjacentElement("afterend", hint);
+    }
+  }
+}
+
+function removeAllEnterHints(): void {
+  if (!document) return;
+  const existingHints = document.querySelectorAll(`[${HINT_ATTR}='true']`);
+  for (let i = 0; i < existingHints.length; i += 1) {
+    existingHints[i]?.remove();
+  }
+}
+
 export function installEnterToApprove(): () => void {
   if (Platform.OS !== "web" || typeof window === "undefined" || typeof document === "undefined") {
     return () => {};
@@ -448,7 +617,16 @@ export function installEnterToApprove(): () => void {
   let lastInteractedElement: DomElementLike | null = null;
   let lastCompositionEndAt = 0;
   let lastApproveAt = 0;
+  let hintSyncTimer: ReturnType<typeof setTimeout> | null = null;
   const recentButtonClicks = new WeakMap<DomElementLike, number>();
+
+  const scheduleHintSync = () => {
+    if (hintSyncTimer !== null) return;
+    hintSyncTimer = setTimeout(() => {
+      hintSyncTimer = null;
+      syncEnterHints();
+    }, HINT_SYNC_DELAY_MS);
+  };
 
   const recordInteraction = (rawEvent: unknown) => {
     const target = asElementFromTarget((rawEvent as DomEventLike | null)?.target);
@@ -504,6 +682,7 @@ export function installEnterToApprove(): () => void {
     event.stopPropagation();
     event.stopImmediatePropagation?.();
     approveButton.click();
+    scheduleHintSync();
   };
 
   window.addEventListener("pointerdown", recordInteraction, { capture: true, passive: true });
@@ -511,7 +690,31 @@ export function installEnterToApprove(): () => void {
   window.addEventListener("compositionend", handleCompositionEnd, { capture: true, passive: true });
   window.addEventListener("keydown", handleKeyDown, true);
 
+  let observer: DomMutationObserverLike | null = null;
+  const ObserverCtor = window.MutationObserver;
+  if (ObserverCtor && document.body) {
+    observer = new ObserverCtor((records) => {
+      if (isHintOnlyMutation(records)) return;
+      scheduleHintSync();
+    });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["disabled", "aria-disabled", "style", "class"],
+    });
+  }
+
+  syncEnterHints();
+
   return () => {
+    if (hintSyncTimer !== null) {
+      clearTimeout(hintSyncTimer);
+      hintSyncTimer = null;
+    }
+    observer?.disconnect();
+    observer = null;
+    removeAllEnterHints();
     window.removeEventListener("pointerdown", recordInteraction, true);
     window.removeEventListener("focusin", recordInteraction, true);
     window.removeEventListener("compositionend", handleCompositionEnd, true);
