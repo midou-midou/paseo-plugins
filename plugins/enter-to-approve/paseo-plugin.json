@@ -1,0 +1,8 @@
+{
+  "id": "enter-to-approve",
+  "name": "Enter to Approve",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.19.1"
+  }
+}
